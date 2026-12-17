@@ -1,5 +1,15 @@
 # Nginx Security Hardening
 
+![Linux](https://img.shields.io/badge/Linux-OS-FCC624?logo=linux&logoColor=black)
+![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04-E95420?logo=ubuntu&logoColor=white)
+![Debian](https://img.shields.io/badge/Debian-12-A81D33?logo=debian&logoColor=white)
+![Nginx](https://img.shields.io/badge/Nginx-Web%20Server-009639?logo=nginx&logoColor=white)
+![ModSecurity](https://img.shields.io/badge/ModSecurity-WAF-555555)
+![OWASP CRS](https://img.shields.io/badge/OWASP-CRS-000000?logo=owasp&logoColor=white)
+![Fail2ban](https://img.shields.io/badge/Fail2ban-Intrusion%20Prevention-CC0000)
+![UFW](https://img.shields.io/badge/UFW-Firewall-0078D4)
+![Let's Encrypt](https://img.shields.io/badge/Let's%20Encrypt-TLS-003A70?logo=letsencrypt&logoColor=white)
+
 Guides and configuration examples for hardening public web servers running
 **Ubuntu 22.04 LTS** or **Debian 12**. This project combines Linux and SSH
 hardening, Nginx configuration, ModSecurity with the OWASP Core Rule Set (CRS),
@@ -11,21 +21,23 @@ Fail2ban, and automatic security updates.
 > Test in a staging environment and ensure you have console access before
 > changing SSH or firewall settings.
 
-## Technologies
+## Technology Stack and Functions
 
-| Technology | Purpose |
+| Technology | Function in this project |
 | --- | --- |
-| ![Linux](https://img.shields.io/badge/Linux-OS-FCC624?logo=linux&logoColor=black) | Base operating system |
-| ![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04-E95420?logo=ubuntu&logoColor=white) | Supported distribution |
-| ![Debian](https://img.shields.io/badge/Debian-12-A81D33?logo=debian&logoColor=white) | Supported distribution |
-| ![Nginx](https://img.shields.io/badge/Nginx-Web%20Server-009639?logo=nginx&logoColor=white) | Reverse proxy/web server, TLS, headers, and request limiting |
-| ![ModSecurity](https://img.shields.io/badge/ModSecurity-WAF-555555) | Web Application Firewall |
-| ![OWASP CRS](https://img.shields.io/badge/OWASP-CRS-000000?logo=owasp&logoColor=white) | Ruleset for detecting and preventing web attacks |
-| ![Fail2ban](https://img.shields.io/badge/Fail2ban-Intrusion%20Prevention-CC0000) | Temporary IP bans based on log activity |
-| ![UFW](https://img.shields.io/badge/UFW-Firewall-0078D4) | Host firewall |
-| ![Let's Encrypt](https://img.shields.io/badge/Let's%20Encrypt-TLS-003A70?logo=letsencrypt&logoColor=white) | TLS certificates for HTTPS |
+| Linux | The server operating system. The guide focuses on Linux tools and service configuration. |
+| Ubuntu 22.04 / Debian 12 | Supported operating-system versions. Package names and ModSecurity module installation steps may differ by distribution. |
+| Nginx | Accepts HTTP/HTTPS traffic and serves or proxies the site. The sample config adds TLS settings, security headers, request and connection limits, and restrictions on selected paths and methods. |
+| ModSecurity | A web application firewall (WAF) module for Nginx. It inspects web requests against configured rules and can log or block matching requests. |
+| OWASP CRS | A community-maintained set of generic ModSecurity rules that detects common web attack patterns. Rules may need careful tuning for the application. |
+| Fail2ban | Monitors Nginx and SSH logs. When configured thresholds are reached, it can temporarily ban the source IP using the configured firewall action. |
+| UFW | A host firewall interface used in the guide to allow required inbound ports and deny other unsolicited traffic. |
+| Let's Encrypt | A certificate authority that can provide TLS certificates so the site can use HTTPS. The sample virtual host expects certificate files to exist at the configured paths. |
 
-Badges are served by Shields.io; an internet connection is required to load them.
+The badges above are visual labels for the technologies and supported platforms;
+they do not indicate that services have been installed or that the configuration
+has been tested on your server. Badge images are served by Shields.io and
+require an internet connection to load.
 
 ## Getting Started
 
@@ -39,7 +51,28 @@ Badges are served by Shields.io; an internet connection is required to load them
 5. Validate the configuration, enable the services, and follow the checklist
    below.
 
-## How It Works
+## Purpose and How It Works
+
+This repository is a **hardening guide and set of configuration examples**. It
+helps administrators reduce common risks on a public Nginx server. It is not a
+web application, installer, or one-command deployment tool; the administrator
+must review and apply the examples to their own server.
+
+The main components serve different purposes:
+
+- **Linux and SSH hardening** reduce unnecessary access and keep the system
+  receiving security updates.
+- **UFW** restricts inbound network access to the ports the server needs.
+- **Nginx** serves or proxies web traffic, enforces HTTPS and security headers,
+  limits request rates/connections, and blocks selected sensitive paths.
+- **ModSecurity + OWASP CRS** inspect web requests and block traffic that
+  matches configured attack rules.
+- **Fail2ban** watches service logs and temporarily bans IPs that repeatedly
+  trigger configured filters.
+- **Log rotation** controls the size and retention of ModSecurity audit logs.
+
+Together, these measures add layers of protection; none of them alone
+guarantees that a server is secure.
 
 ```text
 Client
@@ -82,6 +115,35 @@ positives from disrupting legitimate users.
 The `configs/etc/` directory mirrors the target paths under `/etc/` on the
 server. For example, `configs/etc/nginx/nginx.conf` is an example for
 `/etc/nginx/nginx.conf`.
+
+## How to Use This Repository
+
+Use the repository as a reference while configuring a server you own or are
+authorized to administer:
+
+1. **Choose a supported system:** use Ubuntu 22.04 LTS or Debian 12 and make
+   sure you have sudo access, a working SSH key, and a recovery-console option.
+2. **Read the full guide:** start with
+   [nginx-security-hardening-guide.md](nginx-security-hardening-guide.md).
+   It contains the detailed installation commands and configuration examples
+   for each stage.
+3. **Review the matching samples:** use the file list in
+   [Project Structure](#project-structure) to find the relevant files under
+   `configs/etc/`. These are examples to review, not files that take effect
+   automatically.
+4. **Customize before applying:** update the domain, TLS certificate paths,
+   SSH account, firewall ports, Fail2ban allowlist, and any application-specific
+   rules. Back up the current server configuration.
+5. **Apply one layer at a time:** begin with administrative access and the
+   firewall, then configure Nginx/TLS, ModSecurity/CRS, Fail2ban, and automatic
+   updates. Test each layer before moving on.
+6. **Validate and monitor:** run the checks below, inspect service and audit
+   logs, and tune narrowly scoped WAF exclusions if legitimate requests are
+   blocked.
+
+Do not copy the entire `configs/etc/` directory over `/etc/` blindly. Some
+examples depend on packages, modules, certificates, paths, or settings that
+must be prepared first. The detailed guide explains those prerequisites.
 
 ## Deployment Overview
 
