@@ -1,45 +1,45 @@
-# Panduan Implementasi Nginx Security Hardening di Linux (Ubuntu 22.04 LTS / Debian 12)
+# Nginx Security Hardening Implementation Guide for Linux (Ubuntu 22.04 LTS / Debian 12)
 
-**Studi Kasus:** Server Web Publik (`example.com`) di atas **Ubuntu 22.04 LTS** atau **Debian 12 (Bookworm)** yang terekspos langsung ke internet.
+**Use Case:** A public web server (`example.com`) running **Ubuntu 22.04 LTS** or **Debian 12 (Bookworm)** and directly exposed to the internet.
 
 ---
 
-## Daftar File Konfigurasi (Path Absolut)
+## Configuration File List (Absolute Paths)
 
-| No | Path Absolut di Server | Fungsi |
+| No. | Absolute Path on Server | Purpose |
 |---|---|---|
-| 1 | `/etc/ssh/sshd_config.d/00-hardening.conf` | Hardening akses SSH (nonaktifkan root login & password auth) |
-| 2 | `/etc/apt/apt.conf.d/20auto-upgrades` | Jadwal pembaruan otomatis paket keamanan |
-| 3 | `/etc/apt/apt.conf.d/50unattended-upgrades` | Kebijakan origin paket untuk unattended-upgrades |
-| 4 | `/etc/nginx/snippets/security-headers.conf` | Header keamanan HTTP standar |
-| 5 | `/etc/nginx/nginx.conf` | Konfigurasi global Nginx, rate/conn limit, buffer protection, & WAF |
-| 6 | `/etc/nginx/sites-available/public-web.conf` | Virtual host publik HTTP->HTTPS redirect & proteksi per-lokasi |
-| 7 | `/etc/nginx/modsec/modsecurity.conf` | Konfigurasi inti ModSecurity v3 (`SecRuleEngine On`) |
-| 8 | `/etc/nginx/modsec/main.conf` | Entry point urutan pemuatan ModSecurity & OWASP CRS |
-| 9 | `/etc/nginx/modsec/exclusions-before.conf` | Pengecualian false positive sebelum CRS (phase 1/runtime) |
-| 10 | `/etc/nginx/modsec/exclusions-after.conf` | Pengecualian false positive setelah CRS (`SecRuleRemoveById`) |
-| 11 | `/etc/logrotate.d/modsecurity` | Rotasi log audit ModSecurity |
-| 12 | `/etc/fail2ban/filter.d/nginx-limit-req.conf` | Filter Fail2ban untuk pelanggaran `limit_req` Nginx |
-| 13 | `/etc/fail2ban/filter.d/nginx-http-auth.conf` | Filter Fail2ban untuk brute-force HTTP Basic Auth |
-| 14 | `/etc/fail2ban/filter.d/nginx-badbots.conf` | Filter Fail2ban untuk scanner & bad bots di access log |
-| 15 | `/etc/fail2ban/filter.d/nginx-noscript.conf` | Filter Fail2ban untuk scanning skrip berbahaya (`403`/`404`) |
-| 16 | `/etc/fail2ban/jail.local` | Konfigurasi jail & whitelist IP Fail2ban |
+| 1 | `/etc/ssh/sshd_config.d/00-hardening.conf` | SSH access hardening (disable root login and password authentication) |
+| 2 | `/etc/apt/apt.conf.d/20auto-upgrades` | Automatic security package update schedule |
+| 3 | `/etc/apt/apt.conf.d/50unattended-upgrades` | Package origin policy for unattended upgrades |
+| 4 | `/etc/nginx/snippets/security-headers.conf` | Standard HTTP security headers |
+| 5 | `/etc/nginx/nginx.conf` | Global Nginx configuration, rate/connection limits, buffer protection, and WAF |
+| 6 | `/etc/nginx/sites-available/public-web.conf` | Public virtual host, HTTP-to-HTTPS redirect, and per-location protections |
+| 7 | `/etc/nginx/modsec/modsecurity.conf` | ModSecurity v3 core configuration (`SecRuleEngine On`) |
+| 8 | `/etc/nginx/modsec/main.conf` | ModSecurity and OWASP CRS include-order entry point |
+| 9 | `/etc/nginx/modsec/exclusions-before.conf` | False-positive exclusions before CRS (phase 1/runtime) |
+| 10 | `/etc/nginx/modsec/exclusions-after.conf` | False-positive exclusions after CRS (`SecRuleRemoveById`) |
+| 11 | `/etc/logrotate.d/modsecurity` | ModSecurity audit log rotation |
+| 12 | `/etc/fail2ban/filter.d/nginx-limit-req.conf` | Fail2ban filter for Nginx `limit_req` violations |
+| 13 | `/etc/fail2ban/filter.d/nginx-http-auth.conf` | Fail2ban filter for HTTP Basic Auth brute-force attempts |
+| 14 | `/etc/fail2ban/filter.d/nginx-badbots.conf` | Fail2ban filter for scanners and bad bots in the access log |
+| 15 | `/etc/fail2ban/filter.d/nginx-noscript.conf` | Fail2ban filter for scans targeting dangerous scripts (`403`/`404`) |
+| 16 | `/etc/fail2ban/jail.local` | Fail2ban jail configuration and IP allowlist |
 
 ---
 
-## 1. Prasyarat & Hardening OS Dasar
+## 1. Prerequisites and Basic OS Hardening
 
-### 1.1 Update Sistem & Buat User Non-Root
+### 1.1 Update the System and Create a Non-Root User
 
 ```bash
-# Update indeks paket dan lakukan upgrade penuh
+# Update package indexes and perform a full upgrade
 sudo apt update && sudo apt full-upgrade -y && sudo apt autoremove -y
 
-# Buat user admin non-root dan masukkan ke grup sudo
+# Create a non-root admin user and add it to the sudo group
 sudo adduser --gecos "" secadmin
 sudo usermod -aG sudo secadmin
 
-# Siapkan direktori SSH untuk secadmin (salin authorized_keys sebelum menonaktifkan login root/password)
+# Prepare the SSH directory for secadmin (copy authorized_keys before disabling root/password login)
 sudo mkdir -p /home/secadmin/.ssh
 sudo cp /root/.ssh/authorized_keys /home/secadmin/.ssh/authorized_keys
 sudo chown -R secadmin:secadmin /home/secadmin/.ssh
@@ -47,15 +47,15 @@ sudo chmod 700 /home/secadmin/.ssh
 sudo chmod 600 /home/secadmin/.ssh/authorized_keys
 ```
 
-> **Penting:** Pastikan Anda sudah menguji login SSH memakai user `secadmin` dan SSH key pada sesi terminal terpisah sebelum menerapkan konfigurasi `00-hardening.conf` agar tidak terkunci dari server.
+> **Important:** Before applying `00-hardening.conf`, test SSH login as `secadmin` with the SSH key in a separate terminal session to avoid locking yourself out of the server.
 
-### 1.2 Hardening SSH
+### 1.2 SSH Hardening
 
 File: `/etc/ssh/sshd_config.d/00-hardening.conf`
 
 ```ini
 # /etc/ssh/sshd_config.d/00-hardening.conf
-# Diberi awalan 00- agar diprioritaskan sebelum 50-cloud-init.conf (first-match-wins di OpenSSH)
+# The 00- prefix gives this file precedence over 50-cloud-init.conf (OpenSSH uses the first matching value)
 
 PermitRootLogin no
 PasswordAuthentication no
@@ -70,14 +70,14 @@ ClientAliveCountMax 2
 AllowUsers secadmin
 ```
 
-**Penjelasan direktif:**
-- `PermitRootLogin no`: Melarang login langsung sebagai `root` via SSH.
-- `PasswordAuthentication no` & `PubkeyAuthentication yes`: Memaksa autentikasi berbasis kunci kriptografi (SSH key).
-- `KbdInteractiveAuthentication no`: Menutup fallback autentikasi interaktif (menggantikan `ChallengeResponseAuthentication` yang usang di OpenSSH modern).
-- `MaxAuthTries 3` & `LoginGraceTime 30`: Membatasi percobaan login dan waktu idle handshake.
-- `AllowUsers secadmin`: Membatasi akses SSH hanya untuk user tertentu.
+**Directive explanations:**
+- `PermitRootLogin no`: Disallows direct SSH login as `root`.
+- `PasswordAuthentication no` & `PubkeyAuthentication yes`: Requires cryptographic key-based authentication (SSH keys).
+- `KbdInteractiveAuthentication no`: Disables interactive authentication fallback (replacing `ChallengeResponseAuthentication`, which is deprecated in modern OpenSSH).
+- `MaxAuthTries 3` & `LoginGraceTime 30`: Limits login attempts and the idle handshake duration.
+- `AllowUsers secadmin`: Restricts SSH access to the specified user.
 
-Terapkan dan verifikasi SSH:
+Apply and verify the SSH configuration:
 
 ```bash
 sudo sshd -t
@@ -85,9 +85,9 @@ sudo sshd -T | grep -E 'permitrootlogin|passwordauthentication|allowusers'
 sudo systemctl reload ssh
 ```
 
-### 1.3 Konfigurasi Firewall (UFW / Alternatif iptables)
+### 1.3 Firewall Configuration (UFW / iptables Alternative)
 
-**Opsi A — UFW (Direkomendasikan di Ubuntu 22.04 / Debian 12):**
+**Option A — UFW (Recommended on Ubuntu 22.04 / Debian 12):**
 
 ```bash
 sudo apt install -y ufw
@@ -100,7 +100,7 @@ sudo ufw --force enable
 sudo ufw status verbose
 ```
 
-**Opsi B — iptables (Jika tidak memakai UFW):**
+**Option B — iptables (if you are not using UFW):**
 
 ```bash
 sudo apt install -y iptables iptables-persistent
@@ -116,7 +116,7 @@ sudo iptables -A INPUT -p tcp --dport 443 -m conntrack --ctstate NEW -j ACCEPT
 sudo netfilter-persistent save
 ```
 
-### 1.4 Aktifkan Unattended Upgrades
+### 1.4 Enable Unattended Upgrades
 
 ```bash
 sudo apt install -y unattended-upgrades apt-listchanges
@@ -140,7 +140,7 @@ Unattended-Upgrade::Allowed-Origins {
     // Ubuntu 22.04 LTS:
     "${distro_id}:${distro_codename}";
     "${distro_id}:${distro_codename}-security";
-    // Untuk Debian 12 (Bookworm), aktifkan baris berikut:
+    // For Debian 12 (Bookworm), uncomment the following lines:
     // "origin=Debian,codename=${distro_codename},label=Debian";
     // "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
 };
@@ -156,7 +156,7 @@ Unattended-Upgrade::Automatic-Reboot "false";
 Unattended-Upgrade::Automatic-Reboot-Time "03:00";
 ```
 
-Verifikasi dry-run:
+Verify with a dry run:
 
 ```bash
 sudo unattended-upgrade --dry-run --debug
@@ -164,14 +164,14 @@ sudo unattended-upgrade --dry-run --debug
 
 ---
 
-## 2. Hardening Nginx Dasar & 3. Proteksi DDoS / Rate Limiting
+## 2. Basic Nginx Hardening / 3. DDoS Protection and Rate Limiting
 
-Instalasi Nginx & persiapan sertifikat TLS (Let's Encrypt atau self-signed untuk pengujian lab):
+Install Nginx and prepare a TLS certificate (Let's Encrypt or self-signed for lab testing):
 
 ```bash
 sudo apt install -y nginx
 
-# (Opsional - Hanya untuk pengujian lab lokal sebelum memasang Certbot Let's Encrypt)
+# (Optional - For local lab testing only, before installing Let's Encrypt Certbot)
 sudo mkdir -p /etc/letsencrypt/live/example.com
 sudo openssl req -x509 -nodes -days 30 -newkey rsa:2048 \
   -keyout /etc/letsencrypt/live/example.com/privkey.pem \
@@ -179,7 +179,7 @@ sudo openssl req -x509 -nodes -days 30 -newkey rsa:2048 \
   -subj "/CN=example.com"
 ```
 
-> **Catatan Urutan Implementasi:** Direktif `modsecurity on;` dan `modsecurity_rules_file ...` pada `/etc/nginx/nginx.conf` baru akan dikenali Nginx setelah Bagian 4 (instalasi ModSecurity) selesai. Jika Anda menjalankan `nginx -t` sebelum Bagian 4, beri komentar (`#`) terlebih dahulu pada dua baris `modsecurity` tersebut lalu aktifkan kembali pada Bagian 4.
+> **Implementation Order Note:** Nginx will recognize the `modsecurity on;` and `modsecurity_rules_file ...` directives in `/etc/nginx/nginx.conf` only after completing Section 4 (ModSecurity installation). If you run `nginx -t` before Section 4, comment out those two `modsecurity` lines first, then uncomment them in Section 4.
 
 ### 2.1 Snippet Security Headers
 
@@ -187,8 +187,8 @@ File: `/etc/nginx/snippets/security-headers.conf`
 
 ```nginx
 # /etc/nginx/snippets/security-headers.conf
-# Disertakan di blok server dan juga di setiap blok location yang memakai add_header
-# agar header keamanan tidak tertimpa oleh perilaku inheritance add_header di Nginx.
+# Include this in the server block and in each location block that uses add_header
+# so security headers are not overridden by Nginx's add_header inheritance behavior.
 
 add_header X-Frame-Options "SAMEORIGIN" always;
 add_header X-Content-Type-Options "nosniff" always;
@@ -197,14 +197,14 @@ add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style
 add_header Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=()" always;
 ```
 
-**Penjelasan direktif:**
-- `X-Frame-Options "SAMEORIGIN"`: Mencegah serangan *clickjacking* melalui `<iframe>` dari domain eksternal.
-- `X-Content-Type-Options "nosniff"`: Mencegah browser menebak MIME type (*MIME-sniffing*).
-- `Referrer-Policy "strict-origin-when-cross-origin"`: Membatasi kebocoran URL/path sensitif di header `Referer`.
-- `Content-Security-Policy`: Membatasi sumber skrip, gaya, font, objek, dan form hanya dari origin `'self'`.
-- Parameter `always`: Memastikan header tetap dikirim meskipun respons berstatus 4xx/5xx.
+**Directive explanations:**
+- `X-Frame-Options "SAMEORIGIN"`: Prevents *clickjacking* through `<iframe>` elements from external domains.
+- `X-Content-Type-Options "nosniff"`: Prevents browsers from guessing MIME types (*MIME sniffing*).
+- `Referrer-Policy "strict-origin-when-cross-origin"`: Limits leakage of sensitive URLs/paths in the `Referer` header.
+- `Content-Security-Policy`: Restricts scripts, styles, fonts, objects, and forms to the `'self'` origin.
+- The `always` parameter: Ensures headers are sent even with 4xx/5xx responses.
 
-### 2.2 Konfigurasi Global Nginx (`http` Block, Rate Limit, Buffer Protection)
+### 2.2 Global Nginx Configuration (`http` Block, Rate Limits, Buffer Protection)
 
 File: `/etc/nginx/nginx.conf`
 
@@ -215,7 +215,7 @@ worker_processes auto;
 pid /run/nginx.pid;
 error_log /var/log/nginx/error.log warn;
 
-# Memuat seluruh modul dinamis yang aktif (termasuk ngx_http_modsecurity_module)
+# Load all enabled dynamic modules (including ngx_http_modsecurity_module)
 include /etc/nginx/modules-enabled/*.conf;
 
 events {
@@ -225,7 +225,7 @@ events {
 
 http {
     ##
-    # Pengaturan Dasar & Performa
+    # Basic settings and performance
     ##
     sendfile on;
     tcp_nopush on;
@@ -236,13 +236,13 @@ http {
     default_type application/octet-stream;
 
     ##
-    # Hardening Dasar Nginx
+    # Basic Nginx hardening
     ##
     server_tokens off;
     autoindex off;
 
     ##
-    # Perlindungan Buffer Overflow & Slowloris
+    # Buffer overflow and Slowloris protection
     ##
     client_body_buffer_size 16k;
     client_header_buffer_size 1k;
@@ -256,7 +256,7 @@ http {
     reset_timedout_connection on;
 
     ##
-    # Rate Limiting & Connection Limiting (Proteksi DDoS L7)
+    # Rate and connection limiting (Layer 7 DDoS protection)
     ##
     limit_req_zone $binary_remote_addr zone=req_limit_general:10m rate=10r/s;
     limit_req_zone $binary_remote_addr zone=req_limit_login:10m rate=5r/m;
@@ -267,7 +267,7 @@ http {
     limit_req_log_level error;
 
     ##
-    # ModSecurity WAF (Aktifkan setelah Bagian 4 selesai)
+    # ModSecurity WAF (enable after completing Section 4)
     ##
     modsecurity on;
     modsecurity_rules_file /etc/nginx/modsec/main.conf;
@@ -299,24 +299,24 @@ http {
 }
 ```
 
-**Penjelasan direktif kunci:**
-- `server_tokens off`: Menyembunyikan versi Nginx pada header `Server` dan halaman error bawaan.
-- `autoindex off`: Menonaktifkan *directory listing* jika tidak ada file indeks.
-- `client_body_buffer_size 16k`, `client_header_buffer_size 1k`, `large_client_header_buffers 4 4k`: Membatasi alokasi memori buffer untuk mencegah serangan *buffer exhaustion* dan header raksasa (batas total header 16 KB, aman untuk cookie/JWT normal namun menolak payload berlebih).
-- `client_max_body_size 10M`: Membatasi ukuran maksimal payload/upload request.
-- `client_body_timeout 10s`, `client_header_timeout 10s`, `send_timeout 10s`, `reset_timedout_connection on`: Memutus koneksi lambat (*Slowloris* / *Slow HTTP POST*) dan membebaskan soket secara cepat.
-- `limit_req_zone` (`10m` ~ 160.000 IP): Membatasi laju request umum `10r/s` dan endpoint login `5r/m` berbasis IP biner (`$binary_remote_addr`).
-- `limit_conn_zone`: Membatasi jumlah koneksi simultan per IP.
-- `limit_req_status 429` & `limit_req_log_level error`: Mengembalikan kode HTTP `429 Too Many Requests` dan mencatat pelanggaran ke `error.log` agar dapat ditangkap Fail2ban.
+**Key directive explanations:**
+- `server_tokens off`: Hides the Nginx version in the `Server` header and default error pages.
+- `autoindex off`: Disables *directory listings* when no index file is present.
+- `client_body_buffer_size 16k`, `client_header_buffer_size 1k`, `large_client_header_buffers 4 4k`: Limits buffer memory allocation to help prevent *buffer exhaustion* attacks and oversized headers (16 KB total header limit; suitable for normal cookies/JWTs while rejecting oversized payloads).
+- `client_max_body_size 10M`: Limits the maximum request payload/upload size.
+- `client_body_timeout 10s`, `client_header_timeout 10s`, `send_timeout 10s`, `reset_timedout_connection on`: Closes slow connections (*Slowloris* / *Slow HTTP POST*) and quickly frees sockets.
+- `limit_req_zone` (`10m` ~ 160,000 IPs): Limits general requests to `10r/s` and login endpoint requests to `5r/m`, based on binary IP addresses (`$binary_remote_addr`).
+- `limit_conn_zone`: Limits the number of simultaneous connections per IP.
+- `limit_req_status 429` & `limit_req_log_level error`: Returns HTTP `429 Too Many Requests` and logs violations to `error.log` so Fail2ban can detect them.
 
-### 2.3 Virtual Host Publik (`server` & `location` Block)
+### 2.3 Public Virtual Host (`server` and `location` Blocks)
 
 File: `/etc/nginx/sites-available/public-web.conf`
 
 ```nginx
 # /etc/nginx/sites-available/public-web.conf
 
-# Redirect seluruh trafik HTTP ke HTTPS (kecuali ACME challenge Let's Encrypt)
+# Redirect all HTTP traffic to HTTPS (except Let's Encrypt ACME challenges)
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
@@ -335,7 +335,7 @@ server {
     }
 }
 
-# Server HTTPS Publik Terhardening
+# Hardened public HTTPS server
 server {
     listen 443 ssl http2 default_server;
     listen [::]:443 ssl http2 default_server;
@@ -345,7 +345,7 @@ server {
     index index.html index.htm;
 
     ##
-    # Konfigurasi SSL/TLS
+    # SSL/TLS configuration
     ##
     ssl_certificate /etc/letsencrypt/live/example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
@@ -356,27 +356,27 @@ server {
     ssl_session_tickets off;
 
     ##
-    # Hardening Dasar & Batas Koneksi
+    # Basic hardening and connection limits
     ##
     server_tokens off;
     autoindex off;
     client_max_body_size 10M;
     limit_conn conn_limit_per_ip 20;
 
-    # Tolak metode HTTP selain GET, HEAD, POST
+    # Reject HTTP methods other than GET, HEAD, and POST
     if ($request_method !~ ^(GET|HEAD|POST)$) {
         return 405;
     }
 
     ##
-    # Security Headers & HSTS (HSTS hanya pada blok HTTPS)
+    # Security headers and HSTS (HSTS only in the HTTPS block)
     ##
     include /etc/nginx/snippets/security-headers.conf;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
     ##
-    # Blokir Akses File Tersembunyi & File Sensitif (.env, .git, .htaccess, backup)
-    # Diletakkan lebih awal agar dievaluasi sebelum regex lokasi lain
+    # Block access to hidden and sensitive files (.env, .git, .htaccess, backups)
+    # Place this earlier so it is evaluated before other location regexes
     ##
     location ~ /\.(?!well-known).* {
         access_log off;
@@ -390,7 +390,7 @@ server {
 
     ##
     # Caching Aset Statis
-    # Wajib include ulang security-headers + HSTS karena add_header di location menimpa parent
+    # Include security headers and HSTS again because add_header in a location overrides the parent
     ##
     location ~* \.(css|js|jpg|jpeg|png|gif|ico|svg|woff2)$ {
         limit_req zone=req_limit_general burst=40 nodelay;
@@ -402,13 +402,13 @@ server {
     }
 
     ##
-    # Lokasi Sensitif (Login / Auth) dengan Rate Limiting Ketat
+    # Sensitive locations (login/auth) with strict rate limiting
     ##
     location ~ ^/(login|admin|api/auth) {
         limit_req zone=req_limit_login burst=5 nodelay;
         limit_conn conn_limit_per_ip 5;
 
-        # Contoh jika memerlukan Basic Auth untuk area admin:
+        # Example: enable Basic Auth for the admin area if required:
         # auth_basic "Restricted Area";
         # auth_basic_user_file /etc/nginx/.htpasswd;
 
@@ -416,7 +416,7 @@ server {
     }
 
     ##
-    # Lokasi Utama dengan Rate Limiting Umum
+    # Main location with general rate limiting
     ##
     location / {
         limit_req zone=req_limit_general burst=20 nodelay;
@@ -425,7 +425,7 @@ server {
 }
 ```
 
-Aktifkan virtual host dan hapus `default`:
+Enable the virtual host and remove the `default` site:
 
 ```bash
 sudo ln -sf /etc/nginx/sites-available/public-web.conf /etc/nginx/sites-enabled/public-web.conf
@@ -436,25 +436,25 @@ sudo rm -f /etc/nginx/sites-enabled/default
 
 ## 4. ModSecurity v3 + OWASP CRS
 
-### 4.1 Instalasi `libmodsecurity3` & Modul Nginx ModSecurity
+### 4.1 Install `libmodsecurity3` and the Nginx ModSecurity Module
 
-**Pada Debian 12 (Bookworm):** Paket modul tersedia langsung di repositori resmi:
+**On Debian 12 (Bookworm):** The module package is available directly from the official repositories:
 
 ```bash
 sudo apt update
 sudo apt install -y libmodsecurity3 libnginx-mod-http-modsecurity git
 ```
 
-**Pada Ubuntu 22.04 LTS (Jammy):** `libnginx-mod-http-modsecurity` belum tersedia di repositori bawaan Jammy, sehingga konektor Nginx dikompilasi sebagai dynamic module (`--with-compat`) agar cocok dengan biner Nginx yang terpasang:
+**On Ubuntu 22.04 LTS (Jammy):** `libnginx-mod-http-modsecurity` is not available in Jammy's default repositories, so compile the Nginx connector as a dynamic module (`--with-compat`) to match the installed Nginx binary:
 
 ```bash
 sudo apt update
 sudo apt install -y git build-essential curl libmodsecurity3 libmodsecurity-dev \
   libpcre3-dev libpcre2-dev zlib1g-dev libssl-dev
 
-# Ambil versi Nginx yang sedang aktif (misal: 1.18.0)
+# Get the currently running Nginx version (for example: 1.18.0)
 NGINX_VER=$(nginx -v 2>&1 | sed -n 's/.*nginx\/\([0-9.]*\).*/\1/p')
-echo "Versi Nginx aktif: ${NGINX_VER}"
+echo "Active Nginx version: ${NGINX_VER}"
 
 sudo mkdir -p /usr/local/src
 cd /usr/local/src
@@ -468,25 +468,25 @@ sudo make modules
 sudo mkdir -p /usr/lib/nginx/modules
 sudo cp objs/ngx_http_modsecurity_module.so /usr/lib/nginx/modules/
 
-# Daftarkan modul agar otomatis dimuat oleh nginx.conf
+# Register the module so it is loaded automatically by nginx.conf
 echo 'load_module modules/ngx_http_modsecurity_module.so;' | \
   sudo tee /etc/nginx/modules-enabled/50-mod-http-modsecurity.conf
 ```
 
-> **Catatan:** Pastikan `/usr/share/nginx/modules` atau `/etc/nginx/modules` mengarah ke `/usr/lib/nginx/modules` (standar Debian/Ubuntu). Cek dengan `ls -l /etc/nginx/modules /usr/lib/nginx/modules/ngx_http_modsecurity_module.so`.
+> **Note:** Ensure `/usr/share/nginx/modules` or `/etc/nginx/modules` points to `/usr/lib/nginx/modules` (the Debian/Ubuntu standard). Check with `ls -l /etc/nginx/modules /usr/lib/nginx/modules/ngx_http_modsecurity_module.so`.
 
-### 4.2 Pasang OWASP Core Rule Set (CRS) & Konfigurasi ModSecurity
+### 4.2 Install the OWASP Core Rule Set (CRS) and Configure ModSecurity
 
 ```bash
 sudo mkdir -p /etc/nginx/modsec
 sudo curl -fsSL https://raw.githubusercontent.com/owasp-modsecurity/ModSecurity/v3/master/unicode.mapping \
   -o /etc/nginx/modsec/unicode.mapping
 
-# Unduh OWASP CRS v4 terbaru
+# Download the latest OWASP CRS v4
 sudo git clone --depth 1 https://github.com/coreruleset/coreruleset.git /etc/nginx/modsec/coreruleset
 sudo cp /etc/nginx/modsec/coreruleset/crs-setup.conf.example /etc/nginx/modsec/coreruleset/crs-setup.conf
 
-# Siapkan file audit log agar dapat ditulis oleh worker Nginx (www-data)
+# Prepare the audit log file so the Nginx worker (www-data) can write to it
 sudo touch /var/log/nginx/modsec_audit.log
 sudo chown www-data:adm /var/log/nginx/modsec_audit.log
 sudo chmod 640 /var/log/nginx/modsec_audit.log
@@ -496,12 +496,12 @@ File: `/etc/nginx/modsec/modsecurity.conf`
 
 ```apache
 # /etc/nginx/modsec/modsecurity.conf
-# Konfigurasi inti ModSecurity v3 (libmodsecurity3) untuk Nginx
+# ModSecurity v3 (libmodsecurity3) core configuration for Nginx
 
-# Aktifkan mode blokir (bukan hanya DetectionOnly)
+# Enable blocking mode (not DetectionOnly)
 SecRuleEngine On
 
-# Inspeksi Request Body
+# Inspect the request body
 SecRequestBodyAccess On
 
 SecRule REQUEST_HEADERS:Content-Type "(?:application(?:/soap\+|/)|text/)xml" \
@@ -529,24 +529,24 @@ SecPcreMatchLimitRecursion 100000
 SecRule TX:/^MSC_/ "!@streq 0" \
      "id:'200005',phase:2,t:none,deny,msg:'ModSecurity internal error flagged: %{MATCHED_VAR_NAME}'"
 
-# Inspeksi Response Body
+# Inspect the response body
 SecResponseBodyAccess On
 SecResponseBodyMimeType text/plain text/html text/xml
 SecResponseBodyLimit 524288
 SecResponseBodyLimitAction ProcessPartial
 
-# Direktori sementara & data
+# Temporary and data directories
 SecTmpDir /tmp/
 SecDataDir /tmp/
 
-# Audit Logging (RelevantOnly mencatat status 5xx dan 4xx selain 404)
+# Audit logging (RelevantOnly logs 5xx and 4xx statuses, excluding 404)
 SecAuditEngine RelevantOnly
 SecAuditLogRelevantStatus "^(?:5|4(?!04))"
 SecAuditLogParts ABIJDEFHZ
 SecAuditLogType Serial
 SecAuditLog /var/log/nginx/modsec_audit.log
 
-# Pengaturan Parsing & Unicode
+# Parsing and Unicode settings
 SecArgumentSeparator &
 SecCookieFormat 0
 SecUnicodeMapFile /etc/nginx/modsec/unicode.mapping 20127
@@ -557,12 +557,12 @@ File: `/etc/nginx/modsec/main.conf`
 
 ```apache
 # /etc/nginx/modsec/main.conf
-# Urutan Include sangat krusial:
-# 1. Konfigurasi inti ModSecurity
-# 2. Setup global OWASP CRS (variabel & threshold)
-# 3. Pengecualian sebelum CRS dieksekusi
-# 4. Seluruh rule OWASP CRS
-# 5. Pengecualian setelah CRS dimuat
+# Include order is critical:
+# 1. ModSecurity core configuration
+# 2. OWASP CRS global setup (variables & thresholds)
+# 3. Exclusions before CRS execution
+# 4. All OWASP CRS rules
+# 5. Exclusions after CRS is loaded
 
 Include /etc/nginx/modsec/modsecurity.conf
 Include /etc/nginx/modsec/coreruleset/crs-setup.conf
@@ -575,10 +575,10 @@ File: `/etc/nginx/modsec/exclusions-before.conf`
 
 ```apache
 # /etc/nginx/modsec/exclusions-before.conf
-# Aturan pengecualian (runtime exclusion) sebelum rule OWASP CRS dievaluasi.
-# Gunakan ID rule unik (>= 100000) agar tidak bentrok dengan CRS.
+# Exclusion rules (runtime exclusions) evaluated before the OWASP CRS rules.
+# Use a unique rule ID (>= 100000) to avoid conflicts with CRS.
 
-# Contoh: Menonaktifkan pengecekan SQLi (942100) hanya pada parameter 'bio' di endpoint /api/profile
+# Example: Disable SQLi rule 942100 only for the 'bio' parameter at the /api/profile endpoint
 # SecRule REQUEST_URI "@beginsWith /api/profile" \
 #     "id:100100,phase:1,pass,nolog,ctl:ruleRemoveTargetById=942100;ARGS:bio"
 ```
@@ -587,13 +587,13 @@ File: `/etc/nginx/modsec/exclusions-after.conf`
 
 ```apache
 # /etc/nginx/modsec/exclusions-after.conf
-# Aturan pengecualian (startup exclusion) setelah seluruh rule OWASP CRS dimuat.
-# Cocok untuk SecRuleRemoveById / SecRuleUpdateTargetById.
+# Exclusion rules (startup exclusions) applied after all OWASP CRS rules are loaded.
+# Suitable for SecRuleRemoveById / SecRuleUpdateTargetById.
 
-# Contoh: Menghapus rule 920350 (Host header is a numeric IP address) jika dibutuhkan
+# Example: Remove rule 920350 (Host header is a numeric IP address) if needed
 # SecRuleRemoveById 920350
 
-# Contoh: Mengecualikan parameter 'content' dari rule XSS 941100 secara global
+# Example: Globally exclude the 'content' parameter from XSS rule 941100
 # SecRuleUpdateTargetById 941100 "!ARGS:content"
 ```
 
@@ -616,43 +616,43 @@ File: `/etc/logrotate.d/modsecurity`
 }
 ```
 
-### 4.3 Membaca Log Audit & Menangani False Positive
+### 4.3 Read Audit Logs and Handle False Positives
 
-1. **Melihat kejadian blokir terbaru di log audit & error Nginx:**
+1. **Review recent blocking events in the Nginx audit and error logs:**
 
 ```bash
-# Cek ringkasan blokir ModSecurity di error.log Nginx
+# Check the ModSecurity blocking summary in the Nginx error.log
 sudo grep "ModSecurity:" /var/log/nginx/error.log | tail -n 20
 
-# Cek detail transaksi lengkap di modsec_audit.log (bagian A=Header, B=Request, H=Trailer/Rule ID)
+# Check full transaction details in modsec_audit.log (A=Header, B=Request, H=Trailer/Rule ID)
 sudo tail -n 80 /var/log/nginx/modsec_audit.log
 
-# Ekstrak Rule ID yang paling sering memicu blokir
+# Extract the Rule IDs that trigger blocks most often
 sudo grep -oP '\[id "\K[0-9]+' /var/log/nginx/error.log | sort | uniq -c | sort -rn
 ```
 
-2. **Menangani False Positive secara aman:**
-   - **Hindari** mematikan `SecRuleEngine Off` secara global.
-   - Identifikasi **Rule ID** (misal `942100`), **URI** (misal `/api/profile`), dan **parameter** (misal `ARGS:bio`) dari log bagian `H` (`Message: Warning... [id "942100"] [data "Matched Data: ... found within ARGS:bio"]`).
-   - Tambahkan aturan pengecualian sempit di `/etc/nginx/modsec/exclusions-before.conf` (per-URI/per-parameter via `ctl:ruleRemoveTargetById`) atau `/etc/nginx/modsec/exclusions-after.conf` (`SecRuleUpdateTargetById`), lalu uji dengan `sudo nginx -t && sudo systemctl reload nginx`.
+2. **Handle false positives safely:**
+   - **Avoid** setting `SecRuleEngine Off` globally.
+   - Identify the **Rule ID** (for example, `942100`), **URI** (for example, `/api/profile`), and **parameter** (for example, `ARGS:bio`) from section `H` of the log (`Message: Warning... [id "942100"] [data "Matched Data: ... found within ARGS:bio"]`).
+   - Add a narrowly scoped exclusion to `/etc/nginx/modsec/exclusions-before.conf` (per URI/parameter via `ctl:ruleRemoveTargetById`) or `/etc/nginx/modsec/exclusions-after.conf` (`SecRuleUpdateTargetById`), then test with `sudo nginx -t && sudo systemctl reload nginx`.
 
 ---
 
-## 5. Integrasi Fail2ban
+## 5. Fail2ban Integration
 
-Instalasi Fail2ban (sertakan `python3-systemd` agar backend `systemd` pada Debian 12 / Ubuntu 22.04 berjalan tanpa error):
+Install Fail2ban (include `python3-systemd` so the `systemd` backend works without errors on Debian 12 / Ubuntu 22.04):
 
 ```bash
 sudo apt install -y fail2ban python3-systemd
 ```
 
-### 5.1 Filter Jail Nginx
+### 5.1 Nginx Jail Filters
 
 File: `/etc/fail2ban/filter.d/nginx-limit-req.conf`
 
 ```ini
 # /etc/fail2ban/filter.d/nginx-limit-req.conf
-# Fail2ban filter untuk memblokir IP yang memicu limit_req pada error log Nginx
+# Fail2ban filter to block IPs that trigger limit_req entries in the Nginx error log
 
 [Definition]
 ngx_limit_req_zones = [^"]+
@@ -670,7 +670,7 @@ File: `/etc/fail2ban/filter.d/nginx-http-auth.conf`
 
 ```ini
 # /etc/fail2ban/filter.d/nginx-http-auth.conf
-# Fail2ban filter untuk kegagalan autentikasi HTTP Basic Auth & SSL fallback abuse di error log Nginx
+# Fail2ban filter for HTTP Basic Auth failures and SSL fallback abuse in the Nginx error log
 
 [Definition]
 mode = normal
@@ -695,14 +695,14 @@ File: `/etc/fail2ban/filter.d/nginx-badbots.conf`
 
 ```ini
 # /etc/fail2ban/filter.d/nginx-badbots.conf
-# Fail2ban filter untuk mendeteksi scanner, scraper, dan bad bots pada access log Nginx
-# Mendukung format log 'combined' maupun 'main_ext'.
+# Fail2ban filter to detect scanners, scrapers, and bad bots in the Nginx access log
+# Supports both 'combined' and 'main_ext' log formats.
 
 [Definition]
 badbotscustom = Nikto|sqlmap|Nmap Scripting Engine|masscan|ZmEu|Morfeus|Jorgee|DirBuster|gobuster|ffuf|wfuzz|wpscan|acunetix|netsparker|nuclei|EmailCollector|WebEMailExtrac
 badbots = Atomic_Email_Hunter|atSpider|autoemailspider|DataCha0s|EmailSiphon|EmailSpider|EmailWolf|ExtractorPro|libwww-perl|MVAClient|Nsauditor|WebVulnCrawl|HTTrack|MJ12bot|AhrefsBot|SemrushBot|DotBot
 
-# Catatan: Jangan sertakan curl/Wget atau Mozilla/5.0 umum agar healthcheck dan klien sah tidak terblokir.
+# Note: Do not include curl/Wget or generic Mozilla/5.0 user agents, to avoid blocking health checks and legitimate clients.
 failregex = ^<HOST> - \S+ (?:\[\] )?"(?:GET|POST|HEAD|OPTIONS|PUT|DELETE|PATCH) [^"]* HTTP/\S+" \d{3} \d+ "[^"]*" "[^"]*(?:%(badbots)s|%(badbotscustom)s)[^"]*"
 
 ignoreregex =
@@ -715,8 +715,8 @@ File: `/etc/fail2ban/filter.d/nginx-noscript.conf`
 
 ```ini
 # /etc/fail2ban/filter.d/nginx-noscript.conf
-# Fail2ban filter untuk memblokir IP yang memindai script berbahaya/tidak ada
-# (.php, .asp, .aspx, .jsp, .cgi, .pl, .py, .sh, .exe, /cgi-bin/) dengan status 403/404 di access log Nginx.
+# Fail2ban filter to block IPs scanning for dangerous or nonexistent scripts
+# (.php, .asp, .aspx, .jsp, .cgi, .pl, .py, .sh, .exe, /cgi-bin/) that return status 403/404 in the Nginx access log.
 
 [Definition]
 script = /\S*(?:cgi-bin/\S*|\.(?:php[0-9]?|phtml|asp|aspx|jsp|cgi|pl|py|sh|exe)(?:\?\S*)?)
@@ -729,23 +729,23 @@ datepattern = ^[^\[]*\[({DATE})
               {^LN-BEG}
 ```
 
-### 5.2 Konfigurasi `jail.local` & Whitelist IP
+### 5.2 Configure `jail.local` and the IP Allowlist
 
 File: `/etc/fail2ban/jail.local`
 
 ```ini
 # /etc/fail2ban/jail.local
-# Override konfigurasi Fail2ban (jangan edit jail.conf secara langsung)
+# Fail2ban configuration override (do not edit jail.conf directly)
 
 [DEFAULT]
-# Whitelist IP loopback, jaringan privat manajemen, dan IP publik kantor/admin Anda
+# Allowlist loopback IPs, private management networks, and your office/admin public IPs
 ignoreip = 127.0.0.1/8 ::1 10.0.0.0/8 192.168.1.0/24
 
 bantime  = 1h
 findtime = 10m
 maxretry = 5
 
-# Gunakan backend systemd untuk SSH dan auto/pyinotify untuk log Nginx
+# Use the systemd backend for SSH and auto/pyinotify for Nginx logs
 backend = auto
 banaction = ufw[blocktype=deny]
 banaction_allports = ufw[blocktype=deny]
@@ -796,27 +796,27 @@ maxretry = 5
 bantime  = 12h
 ```
 
-Aktifkan dan mulai layanan Fail2ban:
+Enable and start the Fail2ban service:
 
 ```bash
 sudo systemctl enable --now fail2ban
 sudo fail2ban-client reload
 
-# Cek whitelist IP pada jail tertentu
+# Check the IP allowlist for a specific jail
 sudo fail2ban-client get nginx-limit-req ignoreip
 
-# Menambah whitelist IP secara dinamis (atau permanen via ignoreip di jail.local)
+# Add an IP to the allowlist dynamically (or permanently via ignoreip in jail.local)
 sudo fail2ban-client set nginx-limit-req addignoreip 203.0.113.10
 
-# Membuka blokir IP secara manual jika terjadi kesalahan ban
+# Manually unban an IP if it was banned by mistake
 sudo fail2ban-client set nginx-limit-req unbanip 203.0.113.50
 ```
 
 ---
 
-## 6. Verifikasi & Testing
+## 6. Verification and Testing
 
-### 6.1 Validasi Konfigurasi Nginx & Restart
+### 6.1 Validate the Nginx Configuration and Restart
 
 ```bash
 sudo nginx -t
@@ -824,69 +824,69 @@ sudo systemctl restart nginx
 sudo systemctl status nginx --no-pager
 ```
 
-### 6.2 Cek Security Headers & Metode HTTP
+### 6.2 Check Security Headers and HTTP Methods
 
 ```bash
-# Cek header keamanan & pastikan versi Nginx tidak muncul (hanya "Server: nginx")
+# Check security headers and confirm the Nginx version is hidden (only "Server: nginx" should appear)
 curl -Ik https://example.com
 
-# Uji metode HTTP terlarang (harus mengembalikan HTTP 405 Method Not Allowed)
+# Test disallowed HTTP methods (should return HTTP 405 Method Not Allowed)
 curl -ik -X TRACE https://example.com
 curl -ik -X DELETE https://example.com
 
-# Uji akses file tersembunyi (harus mengembalikan HTTP 404)
+# Test access to a hidden file (should return HTTP 404)
 curl -Ik https://example.com/.env
 ```
 
-### 6.3 Uji ModSecurity WAF (Simulasi Serangan Ringan)
+### 6.3 Test the ModSecurity WAF (Lightweight Attack Simulation)
 
 ```bash
-# Simulasi SQL Injection sederhana (harus diblokir dengan HTTP 403)
+# Simulate a simple SQL injection (should be blocked with HTTP 403)
 curl -ik "https://example.com/?id=1%20OR%201=1"
 
-# Simulasi XSS sederhana (harus diblokir dengan HTTP 403)
+# Simulate simple XSS (should be blocked with HTTP 403)
 curl -ik "https://example.com/?q=<script>alert(1)</script>"
 
-# Pantau log audit ModSecurity
+# Monitor the ModSecurity audit log
 sudo tail -n 30 /var/log/nginx/modsec_audit.log
 ```
 
-### 6.4 Simulasi Flood (`ab` / `curl` flood) & Scanner (`nikto` basic)
+### 6.4 Simulate a Flood (`ab` / `curl`) and a Basic Scan (`nikto`)
 
-> **Peringatan:** Jalankan hanya terhadap server milik Anda sendiri dari IP pengujian yang tidak masuk `ignoreip` (atau siapkan akses konsol alternatif agar IP admin tidak ikut terblokir).
+> **Warning:** Run these tests only against your own server, from a test IP not listed in `ignoreip` (or prepare alternative console access so the admin IP is not blocked).
 
 ```bash
-# Instalasi ApacheBench (ab) dan Nikto di mesin penguji
+# Install ApacheBench (ab) and Nikto on the test machine
 sudo apt install -y apache2-utils nikto
 
-# 1. Simulasi HTTP Flood untuk memicu limit_req (429) & jail nginx-limit-req
+# 1. Simulate an HTTP flood to trigger limit_req (429) and the nginx-limit-req jail
 ab -n 150 -c 20 https://example.com/
 
-# Atau menggunakan curl loop
+# Or use a curl loop
 for i in $(seq 1 40); do
   curl -sk -o /dev/null -w "%{http_code}\n" https://example.com/
 done
 
-# 2. Simulasi pemindaian dasar dengan Nikto (memicu ModSecurity, nginx-badbots, & nginx-noscript)
+# 2. Run a basic Nikto scan (may trigger ModSecurity, nginx-badbots, and nginx-noscript)
 nikto -h https://example.com -Tuning 123b -maxtime 30s
 ```
 
-### 6.5 Verifikasi Status Fail2ban & Aturan Ban UFW
+### 6.5 Verify Fail2ban Status and UFW Ban Rules
 
 ```bash
-# Cek daftar jail aktif
+# Check the list of active jails
 sudo fail2ban-client status
 
-# Cek detail masing-masing jail Nginx
+# Check details for each Nginx jail
 sudo fail2ban-client status nginx-limit-req
 sudo fail2ban-client status nginx-badbots
 sudo fail2ban-client status nginx-http-auth
 sudo fail2ban-client status nginx-noscript
 
-# Cek rule blokir yang ditambahkan Fail2ban ke UFW
+# Check the block rules Fail2ban added to UFW
 sudo ufw status numbered
 
-# Uji regex filter terhadap log aktual
+# Test filter regexes against actual logs
 sudo fail2ban-regex /var/log/nginx/error.log /etc/fail2ban/filter.d/nginx-limit-req.conf
 sudo fail2ban-regex /var/log/nginx/access.log /etc/fail2ban/filter.d/nginx-badbots.conf
 sudo fail2ban-regex /var/log/nginx/access.log /etc/fail2ban/filter.d/nginx-noscript.conf
@@ -894,15 +894,15 @@ sudo fail2ban-regex /var/log/nginx/access.log /etc/fail2ban/filter.d/nginx-noscr
 
 ---
 
-## 7. Checklist Verifikasi Akhir
+## 7. Final Verification Checklist
 
-- [ ] Sistem terbarui (`apt full-upgrade`), user non-root `secadmin` aktif dengan akses `sudo` dan SSH key.
-- [ ] `PermitRootLogin no` dan `PasswordAuthentication no` terverifikasi lewat `sshd -T`.
-- [ ] UFW aktif dengan kebijakan default deny incoming; hanya port `22`, `80`, dan `443` yang terbuka.
-- [ ] `unattended-upgrades` aktif dan lulus pengujian `unattended-upgrade --dry-run`.
-- [ ] `curl -Ik https://example.com` hanya menampilkan `Server: nginx` (tanpa nomor versi) serta memuat header `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Content-Security-Policy`, dan `Strict-Transport-Security`.
-- [ ] Metode HTTP selain `GET`, `HEAD`, `POST` mengembalikan `405`, file tersembunyi (`.env`, `.git`) mengembalikan `404`, dan `autoindex` mati.
-- [ ] Flood request via `ab` / `curl` memicu respons `429 Too Many Requests` dan tercatat di `/var/log/nginx/error.log`.
-- [ ] `ModSecurity` (`SecRuleEngine On`) aktif dengan OWASP CRS; payload uji `?id=1 OR 1=1` dan `<script>alert(1)</script>` diblokir (`403`) dan tercatat di `/var/log/nginx/modsec_audit.log`.
-- [ ] Keempat jail Fail2ban (`nginx-limit-req`, `nginx-http-auth`, `nginx-badbots`, `nginx-noscript`) beserta `sshd` berstatus aktif pada `fail2ban-client status`.
-- [ ] IP manajemen/kantor sudah tercantum pada `ignoreip` di `/etc/fail2ban/jail.local`.
+- [ ] The system is up to date (`apt full-upgrade`), and the non-root user `secadmin` is active with `sudo` access and an SSH key.
+- [ ] `PermitRootLogin no` and `PasswordAuthentication no` are verified with `sshd -T`.
+- [ ] UFW is active with a default-deny incoming policy; only ports `22`, `80`, and `443` are open.
+- [ ] `unattended-upgrades` is active and passes the `unattended-upgrade --dry-run` test.
+- [ ] `curl -Ik https://example.com` shows only `Server: nginx` (without a version number) and includes the `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Content-Security-Policy`, and `Strict-Transport-Security` headers.
+- [ ] HTTP methods other than `GET`, `HEAD`, and `POST` return `405`; hidden files (`.env`, `.git`) return `404`; and `autoindex` is disabled.
+- [ ] A request flood via `ab` / `curl` triggers a `429 Too Many Requests` response and is recorded in `/var/log/nginx/error.log`.
+- [ ] `ModSecurity` (`SecRuleEngine On`) is active with OWASP CRS; the test payloads `?id=1 OR 1=1` and `<script>alert(1)</script>` are blocked (`403`) and recorded in `/var/log/nginx/modsec_audit.log`.
+- [ ] All four Fail2ban jails (`nginx-limit-req`, `nginx-http-auth`, `nginx-badbots`, `nginx-noscript`) and `sshd` are active according to `fail2ban-client status`.
+- [ ] Management/office IPs are listed in `ignoreip` in `/etc/fail2ban/jail.local`.

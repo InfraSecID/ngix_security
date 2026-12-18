@@ -3,7 +3,7 @@ Unattended-Upgrade::Allowed-Origins {
     // Ubuntu 22.04 LTS:
     "${distro_id}:${distro_codename}";
     "${distro_id}:${distro_codename}-security";
-    // Untuk Debian 12 (Bookworm), aktifkan baris berikut dan sesuaikan jika perlu:
+    // For Debian 12 (Bookworm), uncomment the following lines and adjust them if needed:
     // "origin=Debian,codename=${distro_codename},label=Debian";
     // "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
 };

@@ -1,15 +1,15 @@
 # /etc/fail2ban/jail.local
-# Override konfigurasi Fail2ban (jangan edit jail.conf secara langsung)
+# Fail2ban configuration override (do not edit jail.conf directly)
 
 [DEFAULT]
-# Whitelist IP loopback, jaringan privat manajemen, dan IP publik kantor/admin Anda
+# Allowlist loopback IPs, private management networks, and your office/admin public IPs
 ignoreip = 127.0.0.1/8 ::1 10.0.0.0/8 192.168.1.0/24
 
 bantime  = 1h
 findtime = 10m
 maxretry = 5
 
-# Gunakan backend systemd untuk SSH dan auto/pyinotify untuk log Nginx
+# Use the systemd backend for SSH and auto/pyinotify for Nginx logs
 backend = auto
 banaction = ufw[blocktype=deny]
 banaction_allports = ufw[blocktype=deny]
